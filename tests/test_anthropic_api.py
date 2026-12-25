@@ -233,6 +233,7 @@ def test_backend_selection_precedence(monkeypatch):
     """Custom URL beats an API key; a key beats the CLI; neither means the CLI."""
     monkeypatch.setattr(config, "LOCAL_LLM_BASE_URL", "", raising=False)
     monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "", raising=False)
+    monkeypatch.setattr(config, "COACH_PROVIDER", "claude")
     assert claude_bridge._byo_backend() is None
 
     monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "sk-ant-x", raising=False)

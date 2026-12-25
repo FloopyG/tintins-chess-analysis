@@ -7,6 +7,7 @@ change with a side effect — a new Stockfish path, which is validated then trig
 from __future__ import annotations
 
 import shutil
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Request
@@ -35,6 +36,8 @@ _CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
 
 
 class SettingsPatch(BaseModel):
+    coach_provider: Literal["codex", "claude"] | None = None
+    sweep_depth: Literal[14, 16, 18, 20] | None = None
     username: str | None = None
     chesscom_username: str | None = None
     chesscom_sync: bool | None = None

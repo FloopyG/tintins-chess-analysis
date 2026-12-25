@@ -227,6 +227,7 @@ DEFAULT_DEPTH: int = int(os.environ.get("CHESS_DEFAULT_DEPTH", "18"))
 # full-game review finishes in reasonable time; positions can be re-deepened on
 # demand via get_engine_line.
 SWEEP_DEPTH: int = int(os.environ.get("CHESS_SWEEP_DEPTH", "16"))
+COACH_PROVIDER: str = os.environ.get("CHESS_COACH_PROVIDER", "codex")
 
 DEFAULT_MULTIPV: int = int(os.environ.get("CHESS_DEFAULT_MULTIPV", "1"))
 

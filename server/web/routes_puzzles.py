@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from server import config
 from server import claude_bridge
 from server.core import lines
-from server.core import local_llm
+from server.core import anthropic_api, codex, local_llm
 from server.core import puzzle_flow
 from server.core import puzzle_mistakes
 from server.core import puzzle_rating
@@ -42,7 +42,8 @@ def _has_engine() -> bool:
 
 
 def _has_llm() -> bool:
-    return bool(local_llm.is_enabled() or shutil.which("claude"))
+    return bool(local_llm.is_enabled() or anthropic_api.is_enabled() or
+                (codex.executable() if config.COACH_PROVIDER == "codex" else shutil.which("claude")))
 
 
 def _disabled() -> JSONResponse:
@@ -556,7 +557,7 @@ def storm_summary() -> JSONResponse:
         return _disabled()
     if not _has_llm():
         return JSONResponse(
-            {"error": "The AI coach is unavailable (no `claude` CLI or local model)."},
+            {"error": "Set up an AI coach in Settings → Engine & AI."},
             status_code=503,
         )
     run = puzzle_storm.get_run()

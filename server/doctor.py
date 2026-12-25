@@ -11,6 +11,7 @@ import shutil
 import sys
 
 from server import config
+from server.core import codex
 
 OK = "\033[32m✓\033[0m"
 BAD = "\033[31m✗\033[0m"
@@ -65,7 +66,11 @@ def _byo_ai() -> str:
     return ""
 
 
-def _check_claude() -> bool:
+def _check_coach() -> bool:
+    if config.COACH_PROVIDER == "codex" and not _byo_ai():
+        auth = codex.status()
+        print(f"{OK if auth['ok'] else WARN} {auth['detail']} {auth['hint']}")
+        return True
     path = shutil.which("claude")
     if path:
         print(f"{OK} claude CLI: {path}")
@@ -91,12 +96,20 @@ def status() -> dict:
     v = sys.version_info
     sf_path = config.STOCKFISH_PATH
     sf_resolved = shutil.which(sf_path) or (sf_path if "/" in sf_path else None)
-    claude_path = shutil.which("claude")
+    cli = config.COACH_PROVIDER
+    claude_path = shutil.which("claude") if cli == "claude" else None
     # An own-AI backend (local model or Anthropic API key) serves the chat/coach over direct HTTP,
     # so the `claude` CLI isn't needed at all — report the check satisfied so the UI doesn't nag.
     byo = _byo_ai()
     local_llm_on = bool(byo)
+    if byo:
+        coach = {"ok": True, "detail": f"Using {byo}", "hint": ""}
+    elif cli == "codex":
+        coach = codex.status()
+    else:
+        coach = {"ok": bool(claude_path), "detail": "Claude Code", "hint": "Install and sign in to Claude Code."}
     return {
+        "coach": {**coach, "optional": True, "provider": "custom" if byo else cli},
         "python": {
             "ok": (v.major, v.minor) >= (3, 11),
             "detail": f"{v.major}.{v.minor}.{v.micro}",
@@ -127,7 +140,7 @@ def main() -> int:
     print("Chess Review MCP — setup check\n")
     py_ok = _check_python()
     sf_ok = _check_stockfish()
-    _check_claude()  # advisory only
+    _check_coach()  # advisory only
 
     print()
     if py_ok and sf_ok:

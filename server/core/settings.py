@@ -21,6 +21,8 @@ from server import config
 # The keys the Settings panel can edit, stored as the raw strings a user would type (parsed into
 # config the same way the matching env vars are).
 KEYS = (
+    "coach_provider",
+    "sweep_depth",
     "username",
     "chesscom_username",
     "chesscom_sync",
@@ -65,6 +67,8 @@ SECRET_KEYS = (
 # Another device on the network may still save these unchanged (the Settings form sends every
 # field), but a different value is refused. See `server/web/routes_settings.py`.
 LOCAL_ONLY_KEYS = (
+    "coach_provider",
+    "sweep_depth",
     "stockfish_path",
     "local_llm_base_url",
     "local_llm_api_key_header",
@@ -118,6 +122,14 @@ def save(settings: dict, data_dir: Optional[str] = None) -> None:
 
 def apply(settings: dict) -> None:
     """Override live `config` values from a settings dict (only the keys that are present)."""
+    if settings.get("coach_provider") in ("codex", "claude"):
+        config.COACH_PROVIDER = settings["coach_provider"]
+    elif settings.get("coach_ai_auto") and not os.getenv("CHESS_COACH_PROVIDER"):
+        # A pre-upgrade opt-in to automatic Claude summaries does not grant
+        # permission to send those games to a different provider.
+        config.COACH_PROVIDER = "claude"
+    if str(settings.get("sweep_depth")) in ("14", "16", "18", "20"):
+        config.SWEEP_DEPTH = int(settings["sweep_depth"])
     # Identity is composed from three fields together (Lichess handle, chess.com handle, other
     # accounts) so the canonical player_id + aliases stay coherent. Any field absent from the patch
     # keeps its current live value.
@@ -202,6 +214,8 @@ def effective() -> dict:
     """The current effective values (as raw strings) for the Settings form."""
     return {
         "username": config.LICHESS_USERNAME or "",
+        "coach_provider": config.COACH_PROVIDER,
+        "sweep_depth": config.SWEEP_DEPTH,
         "chesscom_username": config.CHESSCOM_USERNAME or "",
         "chesscom_sync": config.CHESSCOM_SYNC_ENABLED,
         "chesscom_sync_max": str(config.CHESSCOM_SYNC_MAX),
