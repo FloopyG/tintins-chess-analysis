@@ -1,4 +1,6 @@
 // Vendored locally (frontend/vendor) so the board works fully offline — no CDN dependency.
+import { badge, describeMove, evaluation, focusStrip, historyCard, renderPlayers,
+  renderReport, renderStrip } from "/review.js";
 import { Chessground } from "/vendor/chessground.min.js";
 import { Chess } from "/vendor/chess.min.js";
 
@@ -13,6 +15,11 @@ let orient = "white"; // board orientation; starts at `player` but the `f` hotke
 // Current game's PGN + player names, so "Review other side" can re-open the same game reviewing
 // the opponent without a refetch. Set when a game is opened (provisional) and on /session.
 let currentPgn = null;
+let gameReport = null;
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+function movement() {
+  return { enabled: !reduceMotion.matches, duration: 210 };
+}
 let gameWhite = "";
 let gameBlack = "";
 // URL of the current game on Lichess/Chess.com (from the PGN's Site/Link header), for the ↗ link
@@ -22,7 +29,6 @@ let currentGameUrl = null;
 let cur = 0; // current timeline node (valid when !exploring)
 let anchorNode = 0; // the review (mistake) node we started from
 let currentMistake = -1;
-let currentPrompt = "";
 
 let exploring = false; // off the game line, free-playing variations
 let exploreBaseNode = 0; // node we left the timeline from
@@ -213,9 +219,13 @@ function pieceGlyph(san) {
 // --- board rendering -----------------------------------------------------
 function renderBoard() {
   const color = turnColor();
+  const last = exploring ? chess.history({verbose:true}).at(-1) : null;
+  const played = cur > 0 && timeline[cur-1]?.move_uci;
   ground.set({
     fen: chess.fen(),
     orientation: orient,
+    animation: movement(),
+    lastMove: last ? [last.from, last.to] : played ? [played.slice(0,2), played.slice(2,4)] : undefined,
     turnColor: color,
     check: chess.inCheck(),
     movable: { color, dests: computeDests(), free: false, showDests: true },
@@ -294,12 +304,21 @@ function refreshBestMoves() {
   drawArrows();
   const myGen = searchGen;
   const fen = chess.fen();
+  $("engine-pv").hidden = !bestArrowOn;
+  $("engine-pv").textContent = bestArrowOn ? "Checking candidate moves…" : "";
   if (bestArrowOn) deepenBestMoves(fen, myGen);
   if (threatArrowOn) fetchThreats(fen, myGen);
 }
 
-// Run an escalating-depth best-move search; cancels itself on any position change (searchGen)
-// and stops after SEARCH_MAX_MS.
+// The engine returns side-to-move scores. Match the fixed White perspective of the move card.
+function whiteEvaluation(score, color) {
+  const sign = color === "black" ? -1 : 1;
+  const mate = String(score).startsWith("#");
+  const value = Number(String(score).replace("#", "")) * sign;
+  if (!Number.isFinite(value)) return "—";
+  return (value >= 0 ? "+" : "−") + (mate ? "M" + Math.abs(value) : Math.abs(value).toFixed(2));
+}
+
 async function deepenBestMoves(fen, myGen) {
   await sleep(SEARCH_DEBOUNCE_MS); // coalesce rapid arrow-key scrubbing
   if (myGen !== searchGen) return;
@@ -317,7 +336,14 @@ async function deepenBestMoves(fen, myGen) {
       return;
     }
     if (myGen !== searchGen) return; // superseded while the engine was thinking
-    if (res && res.moves && res.moves.length) {
+    if (!res?.moves?.length) {
+      $("engine-pv").textContent = res?.error || "No legal moves left.";
+      return;
+    }
+    if (res.moves.length) {
+      $("engine-pv").innerHTML = res.moves.map((m) =>
+        `<div><b>${escapeHtml(whiteEvaluation(m.eval, res.side_to_move))}</b> ${escapeHtml((m.line || [m.san]).join("  "))}</div>`
+      ).join("") + `<small>Live · depth ${depth} · ${res.side_to_move} to play</small>`;
       bestArrows = movesToArrows(res.moves);
       drawArrows();
     }
@@ -374,16 +400,19 @@ function setEvalBar(winWhite, mateWhite = null) {
 function setEvalBarMate(mateWhite) {
   const el = $("evalbar-mate");
   if (!el) return;
-  if (mateWhite == null || mateWhite === 0) {
+  const cp = exploring ? null : timeline[cur]?.cp_white;
+  if (!mateWhite && cp == null) {
+    $("evalbar").removeAttribute("title");
     el.className = "";
     el.textContent = "";
     return;
   }
-  const winnerIsWhite = mateWhite > 0;
+  const winnerIsWhite = (mateWhite || cp) >= 0;
   const winnerIsBottom = winnerIsWhite === (orient === "white"); // bottom = the oriented player
   // Contrast with the winner's fill colour: White's fill is light (dark text), Black's is dark.
   el.style.color = winnerIsWhite ? "#2b2a27" : "#f0f0f0";
-  el.textContent = `M${Math.abs(mateWhite)}`;
+  el.textContent = mateWhite ? `M${Math.abs(mateWhite)}` : evaluation(timeline[cur]).replace(/^[+−-]/, "");
+  $("evalbar").title = "White evaluation  " + (mateWhite ? (mateWhite > 0 ? "+" : "−") + el.textContent : evaluation(timeline[cur]));
   el.className = `show ${winnerIsBottom ? "bottom" : "top"}`;
 }
 
@@ -441,36 +470,29 @@ function exploreVerdictHtml() {
 
 function updateStatus() {
   const el = $("status");
+  renderPlayers(gameReport, timeline, cur, orient);
+  $("reset").hidden = !exploring;
   if (exploring) {
     el.className = "status away";
-    el.innerHTML =
-      `🔍 Exploring a variation.${exploreVerdictHtml()} ` +
-      `<button id="ret">Back to review move</button>`;
-    $("ret").onclick = returnToReview;
-  } else if (cur !== anchorNode) {
-    el.className = "status away";
-    el.innerHTML = `Viewing ${nodeLabel(cur)} — not the review move. <button id="ret">Back to review move</button>`;
-    $("ret").onclick = returnToReview;
+    el.innerHTML = `Variation ${exploreVerdictHtml()}`;
+    $("comment").textContent = "";
   } else {
-    el.className = "status";
-    // Grade the move under review (the mistake's own move at an anchor, else the last move played).
-    const mv = reviewedMoveNode();
-    const g = mv >= 0 && timeline[mv] ? classGlyph(timeline[mv].classification) : "";
-    el.innerHTML = g + escapeHtml(currentPrompt || nodeLabel(cur));
+    describeMove(timeline, reviewedMoveNode(), (i) => {
+      const best = timeline[i]?.best_uci;
+      if (!best) return;
+      gotoNode(i);
+      onUserMove(best.slice(0, 2), best.slice(2, 4), best[4]);
+    });
   }
   renderMoveBadge();
 }
 
-// Phone only: a chess-app-style badge on the square a move landed on, so good vs. blunder is
-// readable on the board itself (the text verdict sits below it on a small screen). Covers a move you
-// tried (pulsing "…" until the engine answers) and, while stepping through the game, the reviewed
-// player's graded moves. A no-op on desktop, where the badge layer is display:none anyway.
 const MOVE_BADGES = { best: "★", good: "✓", inaccuracy: "?!", mistake: "?", blunder: "??", pending: "…" };
 function renderMoveBadge() {
   const layer = $("move-badge-layer");
   if (!layer) return;
   layer.innerHTML = "";
-  if (!isPhone() || puzzleMode || !timeline.length) return;
+  if (puzzleMode || !timeline.length) return;
   let square = null;
   let cls = null;
   if (exploring) {
@@ -498,12 +520,17 @@ function renderMoveBadge() {
 
 // --- navigation ----------------------------------------------------------
 function gotoNode(n) {
+  if (!timeline.length) return;
+  if (n !== anchorNode) currentMistake = -1;
   exploring = false;
   cur = clamp(n, 0, timeline.length - 1);
   evalShapes = [];
   // chat context: the "move in question" is the reviewed move for this cursor (the mistake's own
   // move at an anchor, else the move that just landed us here). chatFen is where it was played from.
   const mv = reviewedMoveNode();
+  [...$("mistakes").children].forEach((li) => {
+    li.classList.toggle("active", Number(li.dataset.index) === timeline[mv]?.mistake_index);
+  });
   if (mv >= 0 && timeline[mv] && timeline[mv].move_san) {
     chatFen = timeline[mv].fen;
     chatMove = timeline[mv].move_san;
@@ -523,7 +550,7 @@ function gotoNode(n) {
 }
 
 function returnToReview() {
-  gotoNode(anchorNode);
+  gotoNode(exploring ? exploreBaseNode : anchorNode);
 }
 
 // Flip the board (hotkey `f`). The eval bar + win graph follow `orient`, so flip them too.
@@ -536,6 +563,7 @@ function flipBoard() {
     timeline[cur] ? timeline[cur].mate_white : null,
   );
   renderGraph();
+  updateStatus();
 }
 
 // Toggle the "Show best move" arrows from the keyboard (hotkey `l`), keeping the checkbox in sync.
@@ -594,12 +622,12 @@ async function syncExplore() {
 }
 
 // --- user moves ----------------------------------------------------------
-async function onUserMove(orig, dest) {
+async function onUserMove(orig, dest, promotion) {
   if (stormRunning) return onStormMove(orig, dest);
   if (puzzleMode) return onPuzzleMove(orig, dest);
   const moverColor = turnColor();
   const fenBefore = chess.fen();
-  const promo = isPromotion(orig, dest) ? "q" : undefined;
+  const promo = isPromotion(orig, dest) ? (typeof promotion === "string" ? promotion : "q") : undefined;
   const uci = orig + dest + (promo ?? "");
 
   // Following the actual game move while on the timeline → just advance.
@@ -653,6 +681,7 @@ async function onUserMove(orig, dest) {
     renderVerdict({ error: "Couldn't evaluate that move — the engine may be busy or restarting. Try again." });
     return;
   }
+  if (!exploring || chess.history({verbose:true}).at(-1)?.before !== fenBefore) return;
   exploreVerdict = res.move || (res.error ? { error: true } : null);
   updateStatus(); // surface good/mistake/blunder in the always-visible banner under the board
   renderVerdict(res);
@@ -700,33 +729,21 @@ function renderGraph() {
     .map((nd, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(val(nd)).toFixed(1)}`)
     .join(" ");
 
-  const flagged = timeline.filter((nd) => nd.mistake_index != null);
+  const flagged = timeline.filter((nd) => ["blunder", "mistake", "inaccuracy"].includes(nd.classification));
   const mistakeDots = flagged
     .map(
       (nd) =>
-        `<circle cx="${x(nd.node).toFixed(1)}" cy="${y(val(nd)).toFixed(1)}" r="3" ` +
+        `<circle cx="${x(nd.node + 1).toFixed(1)}" cy="${y(val(timeline[nd.node + 1])).toFixed(1)}" r="3.5" ` +
         `fill="${classColor(nd.classification)}" vector-effect="non-scaling-stroke"/>`
     )
     .join("");
 
-  // Transparent, full-height click targets over each mistake (a ply-wide band) so clicking a dot
-  // reliably opens it via real SVG hit-testing — no fragile pixel math — while clicks elsewhere on
-  // the graph hit nothing. `data-mi` is the index into the mistakes array (see onGraphClick).
-  const half = GW / (n - 1) / 2;
-  const mistakeHits = flagged
-    .map(
-      (nd) =>
-        `<rect class="mdot-hit" data-mi="${nd.mistake_index}" pointer-events="all" ` +
-        `x="${(x(nd.node) - half).toFixed(1)}" y="0" width="${(half * 2).toFixed(1)}" ` +
-        `height="${GH}" fill="transparent"/>`
-    )
-    .join("");
-
+  // A dot and the graph beneath it both open the resulting position.
   const cx = x(cur).toFixed(1);
   const cy = y(val(timeline[cur])).toFixed(1);
   const marker =
-    `<line x1="${cx}" y1="0" x2="${cx}" y2="${GH}" stroke="#629924" stroke-width="1" vector-effect="non-scaling-stroke"/>` +
-    `<circle cx="${cx}" cy="${cy}" r="4" fill="#629924" vector-effect="non-scaling-stroke"/>`;
+    `<line x1="${cx}" y1="0" x2="${cx}" y2="${GH}" stroke="#3194ff" stroke-width="1" vector-effect="non-scaling-stroke"/>` +
+    `<circle cx="${cx}" cy="${cy}" r="4" fill="#3194ff" vector-effect="non-scaling-stroke"/>`;
 
   const analyzingNote = hasEval
     ? ""
@@ -734,7 +751,7 @@ function renderGraph() {
       `vector-effect="non-scaling-stroke">analyzing… moves are navigable now</text>`;
 
   svg.innerHTML =
-    `<rect x="0" y="0" width="${GW}" height="${GH}" fill="#14130f"/>` +
+    `<rect x="0" y="0" width="${GW}" height="${GH}" fill="#121418"/>` +
     `<path d="${aboveArea}" fill="${topFill}"/>` +
     `<path d="${belowArea}" fill="${bottomFill}"/>` +
     `<line x1="0" y1="${GH / 2}" x2="${GW}" y2="${GH / 2}" stroke="#4a4843" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` +
@@ -743,38 +760,29 @@ function renderGraph() {
       : "") +
     mistakeDots +
     marker +
-    analyzingNote +
-    mistakeHits; // last = on top, so the transparent bands reliably catch clicks
+    analyzingNote;
 }
 
 function classColor(cls) {
   return (
-    { inaccuracy: "#e0a800", mistake: "#e08000", blunder: "#dd3333" }[cls] || "#629924"
+    { inaccuracy: "#e0a800", mistake: "#e08000", blunder: "#dd3333" }[cls] || "#3194ff"
   );
 }
 
 // A small graded badge for a move's classification (only the reviewed player's moves carry one).
 // `good` and opponent moves (null) get no glyph so the notation stays readable.
-const GLYPHS = { blunder: "??", mistake: "?", inaccuracy: "?!", best: "✓" };
-function classGlyph(cls) {
-  const g = GLYPHS[cls];
-  return g ? `<span class="glyph ${cls}">${g}</span>` : "";
-}
 
 // Clicking a flagged-mistake dot opens that mistake (same as the mistakes tab, via selectMistake) —
 // detected by real SVG hit-testing of the transparent bands drawn in renderGraph (robust to the
 // stretched viewBox). Clicking anywhere else on the graph scrubs to that ply (plain gotoNode jump).
 function onGraphClick(ev) {
-  const target = ev.target && ev.target.closest && ev.target.closest("[data-mi]");
-  if (target) {
-    selectMistake(Number(target.getAttribute("data-mi")));
-    return;
-  }
   const n = timeline.length;
   if (n < 2) return;
   const rect = $("graph").getBoundingClientRect();
   const frac = (ev.clientX - rect.left) / rect.width;
-  gotoNode(Math.round(frac * (n - 1))); // gotoNode clamps to a valid node
+  const node = Math.round(frac * (n - 1));
+  if (node > 0) onMoveClick(node - 1);
+  else gotoNode(0);
 }
 
 // --- mistakes list -------------------------------------------------------
@@ -796,6 +804,15 @@ function renderMistakeList() {
       `<span class="move"><span class="dot ${m.classification}"></span>` +
       `<span class="piece-glyph">${pieceGlyph(m.move_san)}</span>${num} ${m.move_san}</span>` +
       `<span class="muted">${m.classification} −${m.win_swing}</span>`;
+    li.tabIndex = 0;
+    li.setAttribute("role", "button");
+    li.onkeydown = (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        selectMistake(i);
+      }
+    };
     li.addEventListener("click", () => selectMistake(i));
     ol.appendChild(li);
   });
@@ -805,8 +822,8 @@ async function selectMistake(i) {
   const myGen = chatGen;
   const pos = await fetch(`/api/position/${i}`).then((r) => r.json());
   if (myGen !== chatGen) return; // a different game opened while we were fetching
+  if (pos.error) return;
   currentMistake = i;
-  currentPrompt = pos.error ? "" : pos.prompt;
   // Land on the position BEFORE the mistake (you're on the move) so the engine's best-move arrow
   // and any move you try are for YOUR side; the grey arrow still shows the move you actually played.
   anchorNode = mistakes[i].node_index;
@@ -814,60 +831,18 @@ async function selectMistake(i) {
     li.classList.toggle("active", Number(li.dataset.index) === i)
   );
   gotoNode(anchorNode);
-  $("comment").textContent = mistakes[i].comment || "";
+  updateNav();
 }
 
-// --- scoreboard (game report header) -------------------------------------
-// Headline stats for the reviewed side, derived entirely from the /session payload: opening,
-// per-side accuracy, and counts of blunders / mistakes / inaccuracies (the `mistakes` array is
-// exactly the reviewed player's flagged moves). Clicking a count chip jumps to the first of that
-// class. Rendered from applySession (phase-2), so it only ever shows real numbers.
-function renderScoreboard(session) {
-  const board = $("scoreboard");
-  if (!board) return;
-  const reviewed = session.player === "black" ? "black" : "white";
-  const sideLabel = reviewed === "white" ? "White" : "Black";
-  const myAcc = reviewed === "white" ? session.accuracy_white : session.accuracy_black;
-  const oppAcc = reviewed === "white" ? session.accuracy_black : session.accuracy_white;
-  const counts = { blunder: 0, mistake: 0, inaccuracy: 0 };
-  (session.mistakes || []).forEach((m) => {
-    if (counts[m.classification] != null) counts[m.classification] += 1;
-  });
-  board.innerHTML =
-    `<div class="sb-opening" title="Opening">${escapeHtml(session.opening || "—")}</div>` +
-    `<div class="sb-acc">` +
-    `<span class="sb-acc-main"><b>${myAcc}</b><span class="sb-acc-lbl">accuracy (${sideLabel})</span></span>` +
-    `<span class="sb-acc-opp">opponent ${oppAcc}</span>` +
-    `</div>` +
-    `<div class="sb-counts">` +
-    scoreboardChip("blunder", counts.blunder, "Blunders") +
-    scoreboardChip("mistake", counts.mistake, "Mistakes") +
-    scoreboardChip("inaccuracy", counts.inaccuracy, "Inaccuracies") +
-    `</div>`;
-  board.hidden = false;
-  board.querySelectorAll(".chip[data-cls]").forEach((el) =>
-    el.addEventListener("click", () => jumpToClass(el.dataset.cls))
-  );
+// The report is for both players. Cycle through matching moves in play order.
+function jumpToClass(color, kind) {
+  const matches = timeline.filter((n) => n.color === color && n.classification === kind);
+  const target = matches.find((n) => n.node > reviewedMoveNode()) || matches[0];
+  if (target) onMoveClick(target.node);
 }
 
-function scoreboardChip(cls, n, label) {
-  return (
-    `<button type="button" class="chip ${cls}" data-cls="${cls}" title="${label}">` +
-    `<span class="chip-n">${n}</span> <span class="chip-lbl">${label}</span></button>`
-  );
-}
-
-function jumpToClass(cls) {
-  const i = mistakes.findIndex((m) => m.classification === cls);
-  if (i >= 0) selectMistake(i);
-}
-
-// --- move list (clickable notation) --------------------------------------
-// The full game as a compact, scrollable two-column notation panel. Built from the same `timeline`
-// the graph/arrows use, so it works on the provisional (phase-1) timeline too — glyphs just fill in
-// when engine analysis lands. Clicking a flagged move routes through selectMistake (surfacing its
-// comment + anchor); any other move is a plain gotoNode jump.
 function renderMoveList() {
+  renderStrip(timeline, onMoveClick);
   const ol = $("movelist");
   if (!ol) return;
   ol.innerHTML = "";
@@ -892,13 +867,16 @@ function renderMoveList() {
 
 function plyCell(nd) {
   if (!nd) return `<span class="ply empty"></span>`;
-  return `<span class="ply" data-node="${nd.node}">${classGlyph(nd.classification)}${nd.move_san}</span>`;
+  return `<button type="button" class="ply" data-node="${nd.node}">${escapeHtml(nd.move_san)}
+    ${badge(nd.classification)}<small>${evaluation(timeline[nd.node + 1])}</small></button>`;
 }
 
 function onMoveClick(i) {
   const nd = timeline[i];
-  if (nd && nd.mistake_index != null) selectMistake(nd.mistake_index);
-  else gotoNode(i + 1); // show the position with the clicked move just completed
+  if (!nd) return;
+  currentMistake = -1;
+  anchorNode = i;
+  gotoNode(i + 1); // show the position with the clicked move just completed
 }
 
 // Highlight the move at the current node and keep it scrolled into view (works in compact mode).
@@ -912,13 +890,12 @@ function highlightCurrentMove() {
     el.classList.toggle("active", on);
     if (on) active = el;
   });
-  if (active && isPhone()) {
-    // Phone: the move list is a horizontal strip; scroll just the strip, never the page.
-    ol.scrollLeft = active.offsetLeft - (ol.clientWidth - active.offsetWidth) / 2;
-  } else if (active) active.scrollIntoView({ block: "nearest" });
+  focusStrip(reviewedMoveNode());
+  if (active && ol.clientHeight) {
+    ol.scrollTop += active.getBoundingClientRect().top - ol.getBoundingClientRect().top - ol.clientHeight / 2;
+  }
 }
 
-// Compact (a few rows, scrollable) <-> expanded (whole game). Default is compact.
 function toggleMoveList() {
   const ol = $("movelist");
   if (!ol) return;
@@ -931,8 +908,11 @@ function toggleMoveList() {
 function updateNav() {
   $("back").disabled = !exploring && cur <= 0;
   $("fwd").disabled = exploring || cur >= timeline.length - 1;
-  $("prev-mistake").disabled = currentMistake <= 0;
-  $("next-mistake").disabled = currentMistake < 0 || currentMistake >= mistakes.length - 1;
+  $("first-move").disabled = !cur && !exploring;
+  $("last-move").disabled = !timeline.length || (!exploring && cur === timeline.length - 1);
+  $("prev-mistake").disabled = !mistakes.length;
+  $("next-mistake").disabled = !mistakes.length;
+  $("errors-title").textContent = `Key moments · ${mistakes.length}${!mistakes.length && !analyzing ? " mistakes" : ""}`;
 }
 
 // --- chat ("why?") -------------------------------------------------------
@@ -1026,7 +1006,8 @@ async function sendChat(ev) {
   input.value = "";
   addChatMsg("user", q);
   $("chat-send").disabled = true;
-  const pending = addChatMsg("bot pending", "Snowie is thinking… (a few seconds)");
+  const sentFor = chatGen;
+  const pending = addChatMsg("bot pending", "Checking the position…");
   try {
     const res = await fetch("/api/chat", {
       method: "POST",
@@ -1041,6 +1022,7 @@ async function sendChat(ev) {
       }),
     }).then((r) => r.json());
     pending.remove();
+    if (chatGen !== sentFor) return;
     if (res.error) {
       addChatMsg("bot err", res.error);
     } else {
@@ -1049,29 +1031,22 @@ async function sendChat(ev) {
     }
   } catch (e) {
     pending.remove();
-    addChatMsg("bot err", "Request failed: " + e);
+    if (chatGen === sentFor) addChatMsg("bot err", "Request failed: " + e);
   } finally {
     $("chat-send").disabled = false;
-    input.focus();
+    if (chatGen === sentFor && document.activeElement === document.body) input.focus();
   }
 }
 
 // --- init ----------------------------------------------------------------
 function applySession(session) {
-  const sens = session.review_elo
-    ? ` · sensitivity ~${Math.round(session.review_elo)} Elo`
-    : "";
-  // Names first (with an "open on Lichess/Chess.com" ↗ right after them), then the review details.
-  // The names + link live in the always-visible board header so they're reachable even when the
-  // Games panel is collapsed on narrow screens.
   currentGameUrl = session.game_url || null;
-  setGameMeta(
-    session.white,
-    session.black,
-    currentGameUrl,
-    ` — ${session.result} · reviewing ${session.player} ` +
-      `(acc W ${session.accuracy_white} / B ${session.accuracy_black}) · ${session.num_mistakes} mistakes${sens}`
-  );
+  setGameMeta(session.white, session.black, currentGameUrl, ` · ${session.result}`);
+  if (session.opening) {
+    const opening = document.createElement("div");
+    opening.textContent = session.opening;
+    $("game-meta").appendChild(opening);
+  }
   mistakes = session.mistakes;
   // Remember the game (PGN + names) so "Review other side" can re-open it for the opponent.
   if (session.pgn) currentPgn = session.pgn;
@@ -1079,7 +1054,7 @@ function applySession(session) {
   gameBlack = session.black || gameBlack;
   updateFlipReviewButton();
   renderMistakeList();
-  renderScoreboard(session);
+  gameReport = session;
   renderCoach(session);
   // NB: prepareCoachAI() is intentionally NOT called here — it's run by the caller AFTER
   // applyTimeline(), so it sees the new game's timeline (applySession runs before applyTimeline).
@@ -1141,7 +1116,7 @@ function setCoachAI(state, text) {
   } else if (state === "pending") {
     el.hidden = false;
     el.className = "coach-ai pending";
-    el.textContent = "Snowie is writing up a full game summary…";
+    el.textContent = "Reviewing your game…";
   } else if (state === "error") {
     el.hidden = false;
     el.className = "coach-ai err";
@@ -1152,9 +1127,9 @@ function setCoachAI(state, text) {
     // Render bold / italics / lists / paragraphs (same safe markdown as the chat answers). The ⟳
     // button re-runs the summary on demand (spends Claude) — handy if it's a stale saved one.
     el.innerHTML =
-      `<span class="coach-ai-tag">AI coach (Snowie)` +
+      `<span class="coach-ai-tag">AI coach` +
       `<button id="coach-ai-refresh" class="coach-ai-refresh" type="button" ` +
-      `title="Regenerate this summary (uses your Claude subscription)" aria-label="Regenerate summary">⟳</button>` +
+      `title="Regenerate this summary with your current coach" aria-label="Regenerate summary">⟳</button>` +
       `</span>${renderMarkdown(text)}`;
     const rb = $("coach-ai-refresh");
     if (rb) rb.addEventListener("click", () => fetchCoachAI(true));
@@ -1210,6 +1185,9 @@ async function fetchCoachAI(force = false) {
 
 function applyTimeline(tl) {
   timeline = tl.nodes || [];
+  $("engine-name").textContent = gameReport?.engine_name || "Stockfish";
+  $("engine-depth").textContent = gameReport?.sweep_depth ? "Depth " + gameReport.sweep_depth : "";
+  if (gameReport) renderReport(gameReport, timeline, jumpToClass);
   player = tl.player || "white";
   orient = player; // orientation follows the reviewed side until the user flips (f)
   applyEvalBarTheme();
@@ -1285,8 +1263,7 @@ async function loadAll() {
   // Skip the analysis board navigation when we're about to resume puzzle mode (it would clobber the
   // puzzle position); the game data is still loaded for when the user switches back to Analyze.
   if (!wantPuzzle) {
-    if (mistakes.length) selectMistake(session.current_index ?? 0);
-    else gotoNode(0);
+    gotoNode(0);
   }
   restoreChat(); // restore any in-memory Q&A for the game already on the board (e.g. after a refresh)
   prepareCoachAI(session); // show a saved AI summary outright, else offer the button
@@ -1307,7 +1284,10 @@ async function checkSetup() {
     return;
   }
   const sf = checks.stockfish || { ok: true };
-  const cl = checks.claude || { ok: true };
+  const cl = checks.coach || checks.claude || { ok: true };
+  $("coach-connection").textContent = cl.ok ? cl.detail || "AI coach" : "Coach disconnected";
+  $("connection-state").textContent = cl.ok ? cl.detail : cl.hint;
+  $("coach-connection").classList.toggle("connected", !!cl.ok);
   const arch = sf.arch || { suboptimal: false };
 
   if (!sf.ok) {
@@ -1319,16 +1299,9 @@ async function checkSetup() {
     );
   } else if (arch.suboptimal && localStorage.getItem("hideArchBanner") !== "1") {
     showArchFixBanner(banner);
-  } else if (!cl.ok && localStorage.getItem("hideClaudeSetupBanner") !== "1") {
-    showSetupBanner(
-      banner,
-      false,
-      "<b>AI chat &amp; AI coach summary are off</b> — the <code>claude</code> CLI isn't installed. " +
-        "Everything else works. Install it from " +
-        '<a href="https://code.claude.com/docs/en/quickstart" target="_blank" rel="noopener">code.claude.com/docs</a>, ' +
-        "then run <code>claude login</code>.",
-      () => localStorage.setItem("hideClaudeSetupBanner", "1")
-    );
+  } else if (!cl.ok && localStorage.getItem("hideCoachSetupBanner") !== cl.provider) {
+    showSetupBanner(banner, false, "<b>Coach disconnected</b> · " + escapeHtml(cl.hint || "Check Settings → Engine & AI."),
+      () => localStorage.setItem("hideCoachSetupBanner", cl.provider));
   } else {
     banner.hidden = true;
   }
@@ -1879,10 +1852,11 @@ function beginProvisional(pgn, side, metaText) {
   currentMistake = -1;
   anchorNode = 0;
   mistakes = [];
+  gameReport = null;
+  $("engine-depth").textContent = "Analyzing…";
   currentPgn = pgn; // enable "Review other side" immediately; names fill in at phase-2
   gameWhite = "";
   gameBlack = "";
-  currentPrompt = "";
   $("comment").textContent = "";
   $("verdict").innerHTML = "";
   setAnalyzingUI(true);
@@ -1913,6 +1887,7 @@ function beginProvisional(pgn, side, metaText) {
   // Pull names + the source-site URL straight from the PGN headers so the header line (names + ↗
   // link) is populated during analysis too, not only once phase-2 lands.
   const hdr = pgnHeaders(pgn);
+  gameReport = {white: hdr.white, black: hdr.black, player: side};
   currentGameUrl = hdr.url || null;
   if (prov && prov.length >= 2) {
     timeline = prov;
@@ -2050,7 +2025,6 @@ async function onAnalysisReady() {
     pendingGotoPly = null;
   }
   // Keep the user where they were navigating; if they hadn't moved, jump to the first mistake.
-  else if (prevCur === 0 && mistakes.length) selectMistake(session.current_index ?? 0);
   else gotoNode(clamp(prevCur, 0, timeline.length - 1));
   restoreChat(); // repopulate this game's in-memory Q&A (if we've chatted about it this session)
   prepareCoachAI(session); // timeline is set now → show saved summary, auto-generate, or offer button
@@ -2108,12 +2082,27 @@ async function loadHistory(doneMsg, { resetPaging = false } = {}) {
 function renderMyGames() {
   const box = $("history-list");
   const prevScroll = box.scrollTop; // rebuilding the list resets scroll; restore it below
-  renderHistory(historyGames.slice(0, historyCount), "normal");
-  const remaining = historyGames.length - historyCount;
+  const query = $("game-search").value.trim().toLowerCase();
+  const games = historyGames.filter((g) =>
+    [g.white, g.black, g.opening, g.speed, g.date].join(" ").toLowerCase().includes(query));
+  $("history-count").textContent = games.length;
+  if (query) $("history-status").textContent = games.length ? "" : "No matching games.";
+  else if ($("history-status").textContent === "No matching games.") $("history-status").textContent = "";
+  renderHistory(games.slice(0, historyCount), "normal");
+  const remaining = games.length - historyCount;
   if (remaining > 0) {
     const li = document.createElement("li");
     li.className = "load-more";
     li.textContent = `Show more (${remaining})`;
+    li.tabIndex = 0;
+    li.setAttribute("role", "button");
+    li.onkeydown = (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        li.click();
+      }
+    };
     li.addEventListener("click", () => {
       historyCount += HISTORY_PAGE;
       renderMyGames();
@@ -2231,12 +2220,26 @@ function renderHistory(games, mode, who) {
       `<div class="h-title"><span>${escapeHtml(title)}</span>` +
       (blunders ? `<span class="h-blunders">●${blunders}</span>` : "") +
       `</div><div class="h-sub">${escapeHtml(sub)}</div>`;
+    if (mode === "normal") {
+      li.innerHTML = historyCard(g);
+      li.classList.toggle("selected", g.pgn === currentPgn);
+      li.title = [title, g.played_at, g.opening].filter(Boolean).join(" · ");
+    }
     if (disabled) {
       li.title =
         mode === "normal"
           ? "Can't reopen — this game was analyzed before PGNs were stored. Re-analyze it from Lichess."
           : "No PGN available for this game.";
     } else {
+      li.tabIndex = 0;
+      li.setAttribute("role", "button");
+      li.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          event.stopPropagation();
+          li.click();
+        }
+      });
       li.addEventListener("click", () => openGame(g.pgn, side));
     }
     ol.appendChild(li);
@@ -2378,6 +2381,8 @@ function renderInsights(d) {
 // Just the tab chrome (active button + which form/list is shown), no data fetch.
 function activateTab(mode) {
   historyMode = mode;
+  $("game-search").hidden = mode !== "normal";
+  showInsights(false);
   clearChesscomHint(); // leaving/returning to a tab resets the rapid-refresh detector
   $("mode-normal").classList.toggle("active", mode === "normal");
   $("mode-lichess").classList.toggle("active", mode === "lichess");
@@ -2387,6 +2392,7 @@ function activateTab(mode) {
   $("chesscom-form").style.display = mode === "chesscom" ? "flex" : "none";
   $("paste-form").style.display = mode === "paste" ? "flex" : "none";
   $("history-list").style.display = mode === "paste" ? "none" : "";
+  $("history-count").hidden = mode !== "normal";
 }
 
 // Update the "Set as my account" button to reflect whether `who` (lowercased) is already you.
@@ -2512,7 +2518,7 @@ function updateAiBackendHint() {
   } else if (key) {
     el.textContent = "Now using: the Anthropic API with your key (billed per token).";
   } else {
-    el.textContent = "Now using: your Claude subscription via the `claude` CLI (no extra cost).";
+    el.textContent = $("set-provider").value === "codex" ? "OpenAI Codex with ChatGPT" : "Claude Code";
   }
 }
 
@@ -2564,6 +2570,13 @@ async function openSettings() {
   settingsWebPort = data.web_port || settingsWebPort;
   settingsLanIp = data.lan_ip || null;
   updateLanHint();
+  $("set-provider").value = s.coach_provider || "codex";
+  const depthSelect = $("set-depth");
+  const depth = String(s.sweep_depth || 16);
+  if (![...depthSelect.options].some(o => o.value === depth)) {
+    depthSelect.add(new Option(depth + " · Environment default", depth));
+  }
+  depthSelect.value = depth;
   $("set-stockfish").value = s.stockfish_path || "";
   $("set-local-llm-url").value = s.local_llm_base_url || "";
   $("set-local-llm-model").value = s.local_llm_model || "";
@@ -2683,6 +2696,9 @@ async function saveSettings(e) {
     aliases: $("set-aliases").value.trim(),
     lichess_token: $("set-token").value.trim(),
     stockfish_path: $("set-stockfish").value.trim(),
+    coach_provider: $("set-provider").value,
+    sweep_depth: [14,16,18,20].includes(Number($("set-depth").value))
+      ? Number($("set-depth").value) : undefined,
     local_llm_base_url: $("set-local-llm-url").value.trim(),
     local_llm_model: $("set-local-llm-model").value.trim(),
     local_llm_api_key: $("set-local-llm-key").value.trim(),
@@ -2720,6 +2736,7 @@ async function saveSettings(e) {
     $("settings-status").textContent = res.error;
     return;
   }
+  checkSetup();
   appUsername = (res.settings && res.settings.username) || "";
   chesscomUsername = (res.settings && res.settings.chesscom_username) || "";
   if (appUsername) $("lichess-user").placeholder = appUsername;
@@ -3172,7 +3189,7 @@ function renderPuzzleBoard(movable) {
       free: false,
       showDests: true,
     },
-    animation: { enabled: true },
+    animation: { ...movement(), enabled: puzzleAnimations && !reduceMotion.matches },
   });
   drawArrows(); // draws puzzleShapes in puzzle mode
 }
@@ -3242,7 +3259,7 @@ function renderRatingCurve(history) {
   const area = `M0,${H} L${seq.join(" L")} L${W},${H} Z`;
   const svg =
     `<svg class="pz-curve" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">` +
-    `<rect x="0" y="0" width="${W}" height="${H}" fill="#14130f"/>` +
+    `<rect x="0" y="0" width="${W}" height="${H}" fill="#121418"/>` +
     `<path d="${area}" fill="rgba(236,234,228,0.12)"/>` +
     `<path d="${line}" fill="none" stroke="#e8e6e3" stroke-width="1.5" vector-effect="non-scaling-stroke"/>` +
     `</svg>`;
@@ -3286,6 +3303,8 @@ async function setPuzzleMode(on, opts = {}) {
   if (on === puzzleMode) return;
   cancelAutoAdvance(); // don't let a queued advance fire after switching activities
   puzzleMode = on;
+  $("puzzle-rail").hidden = !on;
+  $("move-badge-layer").hidden = on;
   document.body.classList.toggle("puzzle-mode", on);
   $("mode-analyze").classList.toggle("active", !on);
   $("mode-puzzles").classList.toggle("active", on);
@@ -3348,6 +3367,7 @@ async function setPuzzleMode(on, opts = {}) {
     puzzleData = null;
     puzzleShapes = [];
     if (timeline.length) gotoNode(cur);
+    else if (appMode && (appUsername || chesscomUsername)) await maybeAutoload();
     else {
       chess.reset();
       renderBoard();
@@ -3486,7 +3506,7 @@ function applyPuzzle(p) {
     check: chess.inCheck(),
     lastMove: undefined, // clear any highlight carried over from the previous puzzle
     movable: { color: undefined, dests: new Map() },
-    animation: { enabled: true },
+    animation: movement(),
   });
   drawArrows();
 
@@ -3546,7 +3566,7 @@ async function sendPuzzleChat(ev) {
   pzChatMsg("user", q);
   puzzleChatBusy = true;
   $("pz-chat-send").disabled = true;
-  const pending = pzChatMsg("bot pending", "Snowie is sniffing around (thinking)");
+  const pending = pzChatMsg("bot pending", "Analyzing the position…");
   // The move to reason about: for a mistake puzzle it's the move played in the game; for a tactic
   // it's whatever wrong move they tried (if any). The chat grounds on the puzzle's solve position.
   const moveInQuestion =
@@ -3559,6 +3579,7 @@ async function sendPuzzleChat(ev) {
         question: q,
         fen: puzzleChatFen || puzzleData.solve_fen || puzzleData.fen || null,
         last_move: moveInQuestion,
+        puzzle: true,
         session_id: puzzleChatSession,
         use_profile: personalizeHistory,
       }),
@@ -4276,7 +4297,7 @@ async function summarizeStormRun() {
   const out = $("pz-storm-summary-out");
   btn.disabled = true;
   out.hidden = false;
-  out.innerHTML = '<p class="muted">Snowie is reviewing your run (thinking)</p>';
+  out.innerHTML = '<p class="muted">Reviewing your run…</p>';
   let res;
   try {
     res = await fetch("/api/puzzle/storm/summary", { method: "POST" }).then((r) => r.json());
@@ -4611,7 +4632,7 @@ async function puzzleExplain() {
   const out = $("pz-explain-out");
   btn.disabled = true;
   out.hidden = false;
-  out.innerHTML = '<p class="muted">Snowie is sniffing around (thinking)</p>';
+  out.innerHTML = '<p class="muted">Analyzing the position…</p>';
   let res;
   try {
     res = await fetch("/api/puzzle/explain", {
@@ -4840,6 +4861,22 @@ async function turnOnPhoneAccess() {
   positionPhonePop();
 }
 
+function showInsights(show) {
+  $("history-col").classList.toggle("show-insights", show);
+  $("insights").hidden = !show;
+  $("insights-toggle").setAttribute("aria-pressed", String(show));
+  $("insights-toggle").textContent = show ? "Back to games" : "Insights";
+  if (show) loadInsights();
+}
+
+function cycleError(direction) {
+  if (!mistakes.length) return;
+  const from = reviewedMoveNode();
+  const order = direction === 1 ? mistakes : [...mistakes].reverse();
+  const found = order.find((m) => direction * (m.node_index - from) > 0) || order[0];
+  selectMistake(mistakes.indexOf(found));
+}
+
 function init() {
   // On small screens the Games panel is a drawer that overlays the board, so start it closed.
   closeHistoryDrawer();
@@ -4867,11 +4904,44 @@ function init() {
 
   $("back").addEventListener("click", stepBack);
   $("fwd").addEventListener("click", stepForward);
-  $("prev-mistake").addEventListener("click", () => currentMistake > 0 && selectMistake(currentMistake - 1));
-  $("next-mistake").addEventListener(
-    "click",
-    () => currentMistake < mistakes.length - 1 && selectMistake(currentMistake + 1)
-  );
+  $("prev-mistake").onclick = () => cycleError(-1);
+  $("next-mistake").onclick = () => cycleError(1);
+  $("first-move").onclick = () => gotoNode(0);
+  $("last-move").onclick = () => gotoNode(timeline.length - 1);
+  $("board-flip").onclick = flipBoard;
+  $("check-coach").onclick = () => {
+    $("connection-state").textContent = "Checking…";
+    checkSetup();
+  };
+  $("set-provider").onchange = updateAiBackendHint;
+  $("game-search").oninput = () => {
+    historyCount = HISTORY_PAGE;
+    renderMyGames();
+    $("history-list").scrollTop = 0;
+  };
+  $("insights-toggle").onclick = () => showInsights($("insights").hidden);
+  $("graph").addEventListener("pointermove", (event) => {
+    const rect = $("graph").getBoundingClientRect();
+    const frac = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+    const i = Math.round(frac * (timeline.length - 1));
+    if (!timeline[i]) return;
+    const tip = $("graph-tip");
+    tip.textContent = nodeLabel(i) + " · " + evaluation(timeline[i]);
+    tip.hidden = false;
+    tip.style.left = clamp(frac * rect.width, tip.offsetWidth / 2, rect.width - tip.offsetWidth / 2) + "px";
+  });
+  $("graph").onpointerleave = () => { $("graph-tip").hidden = true; };
+  document.querySelectorAll("[data-panel-view]").forEach((tab) => {
+    tab.onclick = () => {
+      document.querySelectorAll("[data-panel-view]").forEach((item) => {
+        item.setAttribute("aria-pressed", String(item === tab));
+        $("view-" + item.dataset.panelView).hidden = item !== tab;
+      });
+      document.querySelector(".panel-scroll").scrollTop = 0;
+      if (tab.dataset.panelView === "moves") highlightCurrentMove();
+      if (tab.dataset.panelView === "coach" && !isPhone()) $("chat-input").focus();
+    };
+  });
   $("reset").addEventListener("click", returnToReview);
   $("flip-review").addEventListener("click", reviewOtherSide);
   $("best-toggle").addEventListener("change", (e) => {
@@ -5035,6 +5105,10 @@ function init() {
       return;
     }
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (e.target.tagName === "SELECT" || !$("settings").hidden) return;
+    if (e.key === "Escape" && historyIsDrawer()) closeHistoryDrawer();
+    if (e.key === " " && e.target.tagName === "BUTTON") return;
+
     if (solutionPlay) {
       // Scrub the solution with the arrow keys, mirroring the ‹ › buttons (Storm review + Solve).
       if (e.key === "ArrowLeft") { e.preventDefault(); solutionStep(-1); return; }
@@ -5067,10 +5141,10 @@ function init() {
       toggleThreatArrows(); // t = toggle threat arrows
     } else if (e.key === "n" || e.key === "N") {
       e.preventDefault();
-      if (currentMistake < mistakes.length - 1) selectMistake(currentMistake + 1); // next mistake
+      cycleError(1);
     } else if (e.key === "p" || e.key === "P") {
       e.preventDefault();
-      if (currentMistake > 0) selectMistake(currentMistake - 1); // previous mistake
+      cycleError(-1);
     }
   });
 

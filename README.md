@@ -23,15 +23,9 @@ It has **two modes**, side by side in the same board:
 
 ![Chess Review board: the board with played, best, and refutation arrows, an eval bar, a win graph, the mistake list, the Snowie AI coach, and the Games panel](docs/screenshots/chess_new_pipeline.png)
 
-> **Requires a Claude subscription** *(or a local model)***.** The AI-coach explanations and chat
-> (Snowie), the whole "explained in words" part, run on **headless `claude`, using your existing
-> Claude subscription** (no API key, no per-token billing). You need the [`claude`
-> CLI](https://docs.claude.com/en/docs/claude-code/overview) installed and logged in
-> (`claude login`). Prefer your own model? You can instead point the AI coach at a **local model**
-> (Ollama, LM Studio, …) or **any OpenAI-compatible provider** (with its API key), and use no Claude
-> account at all; see
-> [Run the AI on your own model](#run-the-ai-on-your-own-model-instead-of-claude). Either way, the
-> engine review itself (mistake list, eval bar, win graph, arrows) works without any of it.
+> **AI coaching is optional.** Choose OpenAI Codex with ChatGPT, Claude Code or a compatible
+> model in **Settings → Engine & AI**. See [coach setup](#ai-coach-and-game-report).
+> The [game report](docs/review.md) and puzzle trainer work locally with Stockfish.
 
 > **New here? Pick your goal:**
 > - 🎯 **I just want to review my games (and train puzzles)** → [get the app](#-i-just-want-to-review-my-games) (download on Mac, or double-click the launcher on Windows/Linux; it sets itself up).
@@ -57,12 +51,11 @@ It has **two modes**, side by side in the same board:
  and analyzed (alternatively you can use the ⟳ Sync button on the Chess.com tab).
 - **Insights panel.** Recurring themes and stats aggregated across every analyzed game in a chosen
   period (today / past 7 days / past 30 days / all time). Insights include record, average accuracy, your most common mistake motifs, weakest phase, and most-played openings.
-- **In-browser AI coach (Snowie).** A "why? / what now?" chat powered by headless `claude -p`
-  (your Claude subscription), fed pre-computed engine facts so answers are grounded, not estimated.
+- **AI coach.** Ask about a move or a variation, with Stockfish lines supplied to the model.
 - **Cross-game history + coaching profile.** Every reviewed game is saved locally, tagged with
   recurring mistake motifs (hung pieces, missed forks, back-rank, time trouble…), and rolled up
   into a per-player profile. With **"Personalize AI coach with my history"** on (in **⚙ Settings**),
-  Claude can draw on your recurring patterns, but only when they actually bear on the position at hand.
+  the coach can reference recurring patterns when they help explain a position.
 - **Puzzle trainer.** A second mode alongside Analyze: solve tactical puzzles with a faithful
   **Glicko-2** rating, a timed **Storm** rush, a **daily streak**, and a **"train my weaknesses"**
   filter that biases selection toward the motifs you miss most. Unlike a bare puzzle site, the AI
@@ -84,8 +77,7 @@ the terminal and the board are always looking at the same analysis.
   <img src="docs/chess_mcp_architecture.svg" alt="Architecture: Claude Code (terminal) and a browser board both connect into one Python process holding an MCP server, a shared Stockfish engine + session core, and a FastAPI web server; the backend shells out to headless claude -p for in-browser chat." width="660">
 </p>
 
-The browser's "why?" chat is the only part that reaches outside the process: the FastAPI backend
-shells out to headless `claude -p` (your subscription). 
+Stockfish runs locally. The browser coach uses the provider selected under **Engine & AI**.
 
 ---
 
@@ -218,11 +210,7 @@ that interpreter instead of `uv run python`.
   a custom build.
 - **Internet** is needed for first-time setup only (Python, Stockfish, and the puzzle set). After
   that the board runs fully offline: chessground and chess.js are vendored, with no build step or CDN.
-- **The `claude` CLI + a Claude subscription** power the AI coach and chat, on your existing
-  subscription (no API key, no per-token billing), or use
-  [your own model](#run-the-ai-on-your-own-model-instead-of-claude) instead (local, or any
-  OpenAI-compatible provider). The engine review works
-  without either; only the plain-English explanations need it.
+- **Optional AI** supports Codex, Claude Code, local models and hosted APIs. Stockfish review, history and puzzles work without an AI account.
 
 ---
 
@@ -294,12 +282,26 @@ cross-game coaching profile, see below), and the puzzle-trainer pair `mcp__chess
 >
 > 📊 Open the interactive board: http://127.0.0.1:8765
 
-### Snowie: the in-browser AI coach
+### AI coach and game report
 
-**Snowie** is the chat panel: it answers position-aware questions using your Claude subscription.
-Each question is handed the **current board** (for *"what should I do here?"*) and the **move in
-question** (for *"why is this bad?"*), each with pre-computed Stockfish facts, so Snowie reasons
-from real lines. Follow-up questions remember the conversation.
+The **Report** panel compares both sides. Select a classification count to jump to the next
+matching move, or use the timeline and **Moves** to inspect the engine's line. **Games** lists
+your reviews by play time and supports searching by opponent, opening, date and speed.
+
+For coaching with [OpenAI Codex](https://developers.openai.com/codex/cli/), install the current
+CLI, run `codex login` with ChatGPT and confirm with `codex login status`. Choose **Settings →
+Engine & AI → OpenAI Codex**, save and check the connection. Set `CHESS_CODEX_PATH` to an
+absolute executable path if needed. The coach requires a CLI supporting ephemeral execution,
+configuration isolation and disabled tools. Update the CLI if these flags are unavailable.
+
+The coach sends chess context and your question to the selected provider. Codex uses
+[non-interactive execution](https://developers.openai.com/codex/noninteractive/) in a temporary
+directory with a read-only sandbox. Its prompt includes the displayed position, played moves,
+engine evaluations and error list. Follow-up turns use a short in-memory conversation. Turn
+off **Personalize AI coach with my history** to omit cross-game patterns. Automatic summaries
+are off by default. A configured custom URL or Anthropic key takes priority over CLI sign-in.
+
+[Scoring, estimated game ratings, cache refresh and test instructions](docs/review.md)
 
 ### Run the AI on your own model (instead of Claude)
 
@@ -489,7 +491,7 @@ server/
                      #   history (game records + motifs + coaching profile), lifecycle watchdog,
                      #   puzzles (Glicko-2 rating, shard fetch, mistake puzzles, storm)
   mcp_server.py      # MCP tools; boots the web server in a background thread
-  claude_bridge.py   # headless `claude -p` for the chat + puzzle coach (subscription)
+  claude_bridge.py   # shared chess prompts and provider routing for chat, summaries and puzzles
   web/               # FastAPI app + board/chat/puzzle routes + uvicorn runner
 frontend/            # no-build single page (index.html + main.js + styles.css, vendored chessground)
 scripts/             # run_web.py (standalone board), validation/smoke scripts
@@ -503,9 +505,7 @@ tests/               # pytest suite
 
 - The web board is **no-build and vendored** (chessground & chess.js ship with it), so once set up
   it renders fully offline; only first-time setup needs the network.
-- In-browser chat requires the `claude` CLI installed and logged in, and draws from your Agent SDK
-  credit; the terminal path is the zero-extra-cost fallback. (Or point it at
-  [your own model](#run-the-ai-on-your-own-model-instead-of-claude) to skip Claude entirely.)
+- Online coaches consume the selected provider's usage allowance. Verify explanations against the displayed engine lines.
 - Engine analysis is fixed-depth and cached for reproducibility, so evals can differ slightly from
   Lichess near classification boundaries. That's expected.
 
