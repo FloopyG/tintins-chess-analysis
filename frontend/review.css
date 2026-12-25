@@ -132,6 +132,34 @@ body.history-hidden, body.puzzle-mode { --max-board: min(calc(var(--work-h) - 88
 .move-badge span b { color:#fff; font-size: clamp(11px,calc(var(--board-size) * .022),24px); }
 @keyframes badge-in { from { transform:scale(.7); opacity:0; } }
 .best { --class-color: #279a64; }
+.brilliant { --class-color: #00afa6; }
+.mark.brilliant { background:#34dfd2; color:#072825; font-weight:900; }
+.move-badge.brilliant span { box-shadow:0 0 0 2px #bcfff9, 0 2px 6px #0005; }
+#explanation:not(:empty) {
+  margin:8px 0 6px; font-size:clamp(14px, .99vw, 17px); line-height:1.45;
+  color:#e7edf5; overflow-wrap:anywhere; animation:reveal .16s ease-out;
+}
+#explanation:not(:empty)::before {
+  content:"Coach"; display:inline-block; padding:2px 6px; margin-right:7px; color:#94caff;
+  background:#1b3d60; font-size:11px; font-weight:650; border-radius:5px; vertical-align:1px;
+}
+#recheck, #library-sync {
+  padding:6px 9px; color:var(--blue); border:0; border-radius:8px;
+  background:#19324c; font-size:13px; font-weight:600; white-space:nowrap;
+}
+#library-sync:disabled { opacity:.55; }
+#recheck { display:block; margin-top:10px; }
+#history-col small.source-badge {
+  display:block; width:max-content; margin:4px 0 0 auto; padding:1px 5px;
+  font-size:10px; letter-spacing:.1px; border-radius:5px; line-height:1.45;
+  font-weight:650; background:#343947; color:#d5ddf3;
+}
+#history-col small.source-badge.chesscom { background:#233d32; color:#91dfaf; }
+#history-col small.source-badge.lichess { background:#313454; color:#c6caff; }
+#history-col .hist-head { flex-wrap:wrap; }
+.record-main { min-width:0; }
+.record-main .record-opening { max-width:100%; }
+.class-table .mark { margin-right:1px; }
 .good { --class-color: #699549; }
 .inaccuracy { --class-color: #c39922; }
 .mistake { --class-color: #df791a; }
@@ -201,6 +229,8 @@ body.history-hidden, body.puzzle-mode { --max-board: min(calc(var(--work-h) - 88
   border:none; min-height:0; background:none; color: #bdc3cf; line-height:1.55; overflow:hidden;
 }
 #comment > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.focus-card #comment.sacrifice-line { display:block; font-size:12px; color:#80e5d6; }
+#comment.sacrifice-line > span { display:block; white-space:normal; color:var(--text); }
 .focus-card #comment:empty, .focus-card #verdict:empty { display:none; }
 .eval-swing { margin-left:auto; color:#ced3dc; font-size:13px; }
 .class-text { font-weight:600; color:color-mix(in srgb, var(--class-color),white 33%); }

@@ -3,6 +3,7 @@ const byId = (id) => document.getElementById(id);
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (char) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 const types = {
+  brilliant: ["Brilliant", "!!"],
   best: ["Best", "★"], good: ["Good", "✓"], inaccuracy: ["Inaccuracy", "?!"],
   mistake: ["Mistake", "?"], blunder: ["Blunder", "??"],
 };
@@ -91,7 +92,7 @@ export function renderStrip(nodes, onMove) {
   const strip = byId("move-strip");
   strip.innerHTML = nodes.filter((n) => n.move_san).map((n, i) =>
     `${n.color === "white" || !i ? '<span>' + n.move_number + (n.color === "white" ? "." : "…") + "</span>" : ""}
-    <button type="button" data-move="${n.node}">${escape(n.move_san)}${badge(n.classification)}</button>`).join("");
+    <button type="button" data-move="${n.node}" title="${escape(n.explanation)}">${escape(n.move_san)}${badge(n.classification)}</button>`).join("");
   strip.onclick = (event) => {
     const btn = event.target.closest("[data-move]");
     if (btn) onMove(Number(btn.dataset.move));
@@ -110,6 +111,8 @@ export function focusStrip(index) {
 
 export function describeMove(nodes, index, tryMove) {
   const node = nodes[index], label = byId("status"), hint = byId("comment");
+  hint.classList.toggle("sacrifice-line", Boolean(node?.sacrifice));
+  byId("explanation").textContent = node?.explanation || "";
   label.className = "status";
   hint.textContent = "";
   if (!node?.move_san) {
@@ -124,6 +127,15 @@ export function describeMove(nodes, index, tryMove) {
   label.innerHTML = `${badge(cls)}<strong>${escape(move)}</strong>
     <span class="class-text ${cls || ""}">${name}</span>
     <span class="eval-swing">${evaluation(node)} → ${evaluation(score)}</span>`;
+  if (node.sacrifice) {
+    const evidence = node.sacrifice;
+    hint.textContent = "If accepted";
+    const line = document.createElement("span");
+    line.textContent = [evidence.accept, ...evidence.line].join(" ");
+    line.title = line.textContent;
+    hint.append(line);
+    return;
+  }
   if (!node.best_san) return;
   if (node.move_uci === node.best_uci) {
     hint.textContent = node.forced ? "The only legal move." : "Top choice";
@@ -145,13 +157,16 @@ export function historyCard(g) {
   const opp = g.reviewed_side === "white" ? g.black : g.white;
   const date = g.played_at || g.date || "";
   const time = date.includes("T") ? date.slice(5, 16).replace("T", " ") : date;
-  const speed = g.speed ? g.speed.charAt(0).toUpperCase() + g.speed.slice(1) : "";
+  const speed = g.speed && g.speed !== "unknown" ? g.speed.charAt(0).toUpperCase() + g.speed.slice(1) : "";
   const result = {win:"W", loss:"L", draw:"D"}[g.player_result] || "·";
-  const count = g.ply_count ? Math.ceil(g.ply_count / 2) + " moves" : "";
+  const count = g.ply_count ? Math.ceil(g.ply_count / 2) + (g.ply_count <= 2 ? " move" : " moves") : "";
+  const source = ["chesscom", "lichess"].includes(g.source) ? g.source : "pgn";
+  const platform = {chesscom: "Chess.com", lichess: "Lichess", pgn: "PGN"}[source];
+  const state = {queued: "Queued", failed: "Retry", saved: "Saved"}[g.state] || "Saved";
   return `<span class="record-result">${result}</span>
     <span class="record-main"><strong>${escape(opp)} <small>${escape(g.opponent_elo)}</small></strong>
     <small>${escape([speed, time].filter(Boolean).join(" · "))}</small>
     <small class="record-opening">${escape(g.opening)}</small></span>
-    <span class="record-score">${g.accuracy == null ? "—" : Number(g.accuracy).toFixed(1) + "%"}
-    <small>${count}</small></span>`;
+    <span class="record-score">${g.accuracy == null ? state : Number(g.accuracy).toFixed(1) + "%"}
+    <small>${count}</small><small class="source-badge ${source}">${platform}</small></span>`;
 }

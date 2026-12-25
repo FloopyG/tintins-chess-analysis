@@ -475,6 +475,7 @@ function updateStatus() {
   if (exploring) {
     el.className = "status away";
     el.innerHTML = `Variation ${exploreVerdictHtml()}`;
+    $("explanation").textContent = "";
     $("comment").textContent = "";
   } else {
     describeMove(timeline, reviewedMoveNode(), (i) => {
@@ -487,7 +488,7 @@ function updateStatus() {
   renderMoveBadge();
 }
 
-const MOVE_BADGES = { best: "★", good: "✓", inaccuracy: "?!", mistake: "?", blunder: "??", pending: "…" };
+const MOVE_BADGES = { brilliant: "!!", best: "★", good: "✓", inaccuracy: "?!", mistake: "?", blunder: "??", pending: "…" };
 function renderMoveBadge() {
   const layer = $("move-badge-layer");
   if (!layer) return;
@@ -729,7 +730,7 @@ function renderGraph() {
     .map((nd, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(val(nd)).toFixed(1)}`)
     .join(" ");
 
-  const flagged = timeline.filter((nd) => ["blunder", "mistake", "inaccuracy"].includes(nd.classification));
+  const flagged = timeline.filter((nd) => ["brilliant", "blunder", "mistake", "inaccuracy"].includes(nd.classification));
   const mistakeDots = flagged
     .map(
       (nd) =>
@@ -765,7 +766,7 @@ function renderGraph() {
 
 function classColor(cls) {
   return (
-    { inaccuracy: "#e0a800", mistake: "#e08000", blunder: "#dd3333" }[cls] || "#3194ff"
+    { brilliant: "#20d8c6", inaccuracy: "#e0a800", mistake: "#e08000", blunder: "#dd3333" }[cls] || "#3194ff"
   );
 }
 
@@ -1247,6 +1248,7 @@ async function loadAll() {
   if (myGen !== chatGen) return;
   if (session.empty) {
     if (wantPuzzle) {
+      if (appMode) refreshLibrary();
       await setPuzzleMode(true, { resume: true });
       return;
     }
@@ -1257,6 +1259,7 @@ async function loadAll() {
     return;
   }
   applySession(session);
+  if (appMode) refreshLibrary();
   const tl = await fetch("/api/timeline").then((r) => r.json());
   if (myGen !== chatGen) return;
   applyTimeline(tl);
@@ -1618,21 +1621,65 @@ function startHeartbeat() {
   });
 }
 
-// App-mode empty board: first try the chess.com auto-sync (new games found -> the board shows the
-// first of them while the rest analyze); else auto-load the configured user's latest game
-// (Lichess, then chess.com); otherwise prompt for a username.
+// A library refresh never replaces the board. The linked source and the library
+// read the exact same response, with the PGN already on disk.
+let libraryPoll = null;
+let historyGeneration = 0;
+let sourceGeneration = 0;
+let lastSync = 0;
+let refreshInFlight = null;
+const sourceNames = { chesscom: "Chess.com", lichess: "Lichess", pgn: "PGN" };
+
+async function syncSource(source, count) {
+  const res = await fetch("/api/sync/" + source, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ max: count }),
+  });
+  const result = await res.json();
+  if (!res.ok || result.error) throw new Error(result.error || "Sync unavailable");
+  if (source === "chesscom" && result.new_games) clearChesscomHint();
+  return result;
+}
+
+async function refreshLibrary(manual = false) {
+  if (refreshInFlight) return refreshInFlight;
+  if (!manual && Date.now() - lastSync < 30000) return;
+  const feeds = [];
+  if (chesscomUsername && (chesscomSync || manual)) feeds.push(["chesscom", chesscomSyncMax]);
+  if (appUsername) feeds.push(["lichess", LICHESS_PAGE]);
+  if (!feeds.length) {
+    if (manual) $("history-status").textContent = "Link an account in Settings to use Sync.";
+    return;
+  }
+  lastSync = Date.now();
+  $("library-sync").disabled = true;
+  refreshInFlight = (async () => {
+    const results = await Promise.allSettled(feeds.map(([source, count]) => syncSource(source, count)));
+    const failed = results.filter(r => r.status === "rejected");
+    const count = results.reduce((sum, r) => sum + (r.value?.new_games || 0), 0);
+    const msg = count ? `Saved ${count} new game${count === 1 ? "" : "s"}.` : manual ? "Up to date." : "";
+    await loadHistory(failed.length ? failed.map(r => r.reason.message).join(" ") : msg);
+  })();
+  try { await refreshInFlight; }
+  finally { refreshInFlight = null; $("library-sync").disabled = false; }
+}
+
 async function maybeAutoload() {
-  if (chesscomSync && (await syncChesscom(true))) return true;
-  if (appUsername) await autoOpenLatest(appUsername);
-  else if (chesscomUsername) await autoOpenLatestChesscom(chesscomUsername);
-  else showFirstRun("");
+  const generation = chatGen;
+  if (chesscomUsername || appUsername) {
+    await refreshLibrary();
+    if (generation !== chatGen || puzzleMode) return true;
+    const latest = historyGames.find(row => row.pgn &&
+      [row.white, row.black].some(name => name && [appUsername, chesscomUsername]
+        .some(account => account && name.toLowerCase() === account.toLowerCase())));
+    if (latest) await openGame(latest.pgn, latest.reviewed_side, latest.source, true);
+    else if (appUsername) await autoOpenLatest(appUsername);
+    else if (chesscomSync) await autoOpenLatestChesscom(chesscomUsername);
+    else $("game-meta").textContent = "Open Games to choose a review or sync your account.";
+  } else showFirstRun("");
   return true;
 }
 
-// Auto-sync: ask the server to fetch the configured chess.com user's newest games and analyze the
-// Record a manual Chess.com refresh (Load or Sync). When the user triggers it 3+ times inside a
-// 20s window — the tell-tale of waiting on a just-finished game that chess.com hasn't published
-// yet — reveal the "upload the PGN instead" hint.
 function noteChesscomRefresh() {
   const now = Date.now();
   chesscomRefreshTimes.push(now);
@@ -1648,42 +1695,6 @@ function clearChesscomHint() {
   chesscomRefreshTimes = [];
   const hint = $("chesscom-hint");
   if (hint) hint.hidden = true;
-}
-
-// ones history hasn't seen. Returns true when a sync batch was started (the board shows its first
-// game). `quiet` suppresses the "nothing new" message (used on app launch).
-async function syncChesscom(quiet) {
-  if (!chesscomUsername) return false;
-  if (!quiet) $("history-status").textContent = "Syncing chess.com games…";
-  let res;
-  try {
-    res = await fetch("/api/sync/chesscom", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    }).then((r) => r.json());
-  } catch (_) {
-    if (!quiet) $("history-status").textContent = "Could not reach Chess.com.";
-    return false;
-  }
-  if (!res || res.error || !res.new_games) {
-    if (!quiet)
-      $("history-status").textContent =
-        res && res.error ? res.error : "chess.com is up to date — no new games.";
-    return false;
-  }
-  const n = res.new_games;
-  clearChesscomHint(); // new games arrived — the "chess.com is slow" advice no longer applies
-  batchInfo = { total: n, self_handle: res.self_handle, lastDone: -1 };
-  $("history-status").textContent =
-    `Syncing ${n} new chess.com game${n === 1 ? "" : "s"} → they'll appear in My games.`;
-  beginProvisional(
-    res.first_pgn,
-    res.first_side,
-    `Syncing ${n} new chess.com game${n === 1 ? "" : "s"}… you can step through this one now.`
-  );
-  startPolling();
-  return true;
 }
 
 // Open the configured chess.com user's most recent game (autoload for chess.com-only users).
@@ -1704,7 +1715,7 @@ async function autoOpenLatestChesscom(username) {
     return;
   }
   const g = data.games[0];
-  openGame(g.pgn, sideForUser(g, username));
+  openGame(g.pgn, sideForUser(g, username), g.url?.includes("lichess.org") ? "lichess" : "chesscom", true);
 }
 
 // Persist both handles server-side (Lichess + chess.com) in one write and reflect them locally.
@@ -1760,7 +1771,7 @@ async function autoOpenLatest(username) {
     return;
   }
   const g = data.games[0];
-  openGame(g.pgn, sideForUser(g, username));
+  openGame(g.pgn, sideForUser(g, username), g.url?.includes("lichess.org") ? "lichess" : "chesscom", true);
 }
 
 function showFirstRun(defaultUsername) {
@@ -1857,6 +1868,7 @@ function beginProvisional(pgn, side, metaText) {
   currentPgn = pgn; // enable "Review other side" immediately; names fill in at phase-2
   gameWhite = "";
   gameBlack = "";
+  $("explanation").textContent = "";
   $("comment").textContent = "";
   $("verdict").innerHTML = "";
   setAnalyzingUI(true);
@@ -1911,6 +1923,7 @@ function beginProvisional(pgn, side, metaText) {
 // (keyed by reviewed_side, so it never collides with the side already analysed).
 function updateFlipReviewButton() {
   const btn = $("flip-review");
+  $("recheck").hidden = !currentPgn || analyzing;
   if (!btn) return;
   if (!currentPgn || !timeline.length) {
     btn.hidden = true;
@@ -1929,7 +1942,7 @@ function reviewOtherSide() {
   openGame(currentPgn, player === "white" ? "black" : "white");
 }
 
-async function openGame(pgn, side) {
+async function openGame(pgn, side, source = "pgn", saved = true) {
   batchInfo = null; // a single open is not a batch
   closeHistoryDrawer(); // on small screens the drawer covers the board — get out of the way
   beginProvisional(pgn, side);
@@ -1942,9 +1955,10 @@ async function openGame(pgn, side) {
     st = await fetch("/api/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pgn, player: side || "auto" }),
+      body: JSON.stringify({ pgn, player: side || "auto", source, saved }),
     }).then((r) => r.json());
   } catch (_) {}
+  if (!st || st.error) { onAnalysisError(st?.error || "Could not open game."); return; }
   if (st && st.status === "ready") { onAnalysisReady(); return; }
   if (st && st.status === "error") { onAnalysisError(st.error); return; }
   startPolling();
@@ -2054,16 +2068,19 @@ function onAnalysisError(msg) {
 // the list after opening/analyzing a game doesn't force them to press "Show more" and re-scroll
 // to find an older game they were looking at.
 async function loadHistory(doneMsg, { resetPaging = false } = {}) {
-  $("history-status").textContent = "Loading…";
+  const generation = ++historyGeneration;
   let data;
   try {
     data = await fetch("/api/history").then((r) => r.json());
   } catch (_) {
-    $("history-status").textContent = "Could not load history.";
+    if (historyMode === "normal") $("history-status").textContent = "Could not load history.";
     return;
   }
+  if (generation !== historyGeneration) return;
+  clearTimeout(libraryPoll);
+  if (data.pending) libraryPoll = setTimeout(() => loadHistory(), 3000);
   myPlayerId = data.player_id || myPlayerId;
-  if (myPlayerId) $("lichess-user").placeholder = myPlayerId;
+  $("lichess-user").placeholder = appUsername || "lichess username";
   historyGames = data.games || [];
   if (resetPaging) {
     historyCount = HISTORY_PAGE;
@@ -2072,8 +2089,10 @@ async function loadHistory(doneMsg, { resetPaging = false } = {}) {
     // Keep the current page count (clamped to the list) so an expanded list stays expanded.
     historyCount = Math.min(Math.max(historyCount, HISTORY_PAGE), Math.max(historyGames.length, HISTORY_PAGE));
   }
-  renderMyGames();
-  $("history-status").textContent = historyGames.length ? doneMsg || "" : "No analyzed games yet.";
+  if (historyMode === "normal") {
+    $("history-status").textContent = doneMsg || (data.pending ? `${data.pending} awaiting analysis` : historyGames.length ? "" : "No saved games yet.");
+    renderMyGames();
+  }
   loadInsights(); // the aggregate reflects whatever just landed in history
 }
 
@@ -2084,7 +2103,7 @@ function renderMyGames() {
   const prevScroll = box.scrollTop; // rebuilding the list resets scroll; restore it below
   const query = $("game-search").value.trim().toLowerCase();
   const games = historyGames.filter((g) =>
-    [g.white, g.black, g.opening, g.speed, g.date].join(" ").toLowerCase().includes(query));
+    [g.white, g.black, g.opening, g.speed, g.date, sourceNames[g.source]].join(" ").toLowerCase().includes(query));
   $("history-count").textContent = games.length;
   if (query) $("history-status").textContent = games.length ? "" : "No matching games.";
   else if ($("history-status").textContent === "No matching games.") $("history-status").textContent = "";
@@ -2112,75 +2131,59 @@ function renderMyGames() {
   box.scrollTop = prevScroll;
 }
 
-async function loadLichess(username) {
-  lichessUser = username;
-  $("history-status").textContent = "Fetching from Lichess…";
-  const q = new URLSearchParams();
-  if (username) q.set("username", username);
-  q.set("max", String(lichessCount));
+async function loadSource(source, username, force = false) {
+  const request = ++sourceGeneration;
+  const isChess = source === "chesscom";
+  const linked = isChess ? chesscomUsername : appUsername;
+  const who = (username || linked || "").trim();
+  const count = isChess ? chesscomCount : lichessCount;
+  if (isChess) chesscomUser = username;
+  else lichessUser = username;
+  const mine = linked && who.toLowerCase() === linked.toLowerCase();
+  const ownSync = mine && (!isChess || chesscomSync || force);
+  const name = sourceNames[source];
+  const status = $("history-status");
+  const list = $("history-list");
+  list.replaceChildren();
+  if (!who) {
+    status.textContent = `Enter a ${name} username to browse games.`;
+    if (!isChess) reflectSetAsMe("");
+    return;
+  }
+  status.textContent = `Fetching from ${name}…`;
   let data;
   try {
-    data = await fetch("/api/lichess/games?" + q.toString()).then((r) => r.json());
-  } catch (_) {
-    $("history-status").textContent = "Could not reach Lichess.";
-    return;
+    if (ownSync) {
+      data = await syncSource(source, force ? Math.max(count, chesscomSyncMax) : count);
+      await loadHistory();
+    } else {
+      const query = new URLSearchParams({username: who, max: String(count)});
+      data = await fetch(`/api/${source}/games?${query}`).then(r => r.json());
+    }
+  } catch (e) {
+    data = {error: e.message || `Could not reach ${name}.`};
   }
-  if (data.error) {
-    $("history-status").textContent = data.error;
-    $("history-list").innerHTML = "";
-    return;
-  }
+  if (request !== sourceGeneration || historyMode !== source) return;
+  if (data.error) { status.textContent = data.error; return; }
   const games = data.games || [];
-  const who = (username || myPlayerId || "").toLowerCase();
-  reflectSetAsMe(who); // is the looked-up account already "me"?
-  renderHistory(games, "lichess", who);
-  $("history-status").textContent = games.length ? "" : "No games found.";
-  // While the server keeps returning a full page, there are probably more to fetch.
-  if (games.length >= lichessCount) {
-    const li = document.createElement("li");
-    li.className = "load-more";
-    li.textContent = "Load more";
-    li.addEventListener("click", () => {
-      lichessCount += LICHESS_PAGE;
-      loadLichess(lichessUser);
-    });
-    $("history-list").appendChild(li);
+  if (!isChess) reflectSetAsMe(who.toLowerCase());
+  renderHistory(games.slice(0, count), source, who.toLowerCase());
+  status.textContent = !games.length ? "No games found." : !ownSync ? "Browsing · open a game to add it." :
+    data.new_games ? `Saved ${data.new_games} new game${data.new_games === 1 ? "" : "s"} in My games.` : "Saved in My games.";
+  if (games.length >= count) {
+    const more = document.createElement("li");
+    more.className = "load-more";
+    more.textContent = "Load more";
+    more.onclick = () => {
+      if (isChess) chesscomCount += LICHESS_PAGE;
+      else lichessCount += LICHESS_PAGE;
+      loadSource(source, username);
+    };
+    list.appendChild(more);
   }
 }
-
-async function loadChesscom(username) {
-  chesscomUser = username;
-  $("history-status").textContent = "Fetching from Chess.com…";
-  const q = new URLSearchParams();
-  if (username) q.set("username", username);
-  q.set("max", String(chesscomCount));
-  let data;
-  try {
-    data = await fetch("/api/chesscom/games?" + q.toString()).then((r) => r.json());
-  } catch (_) {
-    $("history-status").textContent = "Could not reach Chess.com.";
-    return;
-  }
-  if (data.error) {
-    $("history-status").textContent = data.error;
-    $("history-list").innerHTML = "";
-    return;
-  }
-  const games = data.games || [];
-  const who = (username || chesscomUsername || "").toLowerCase();
-  renderHistory(games, "lichess", who); // same remote-games rendering as the Lichess tab
-  $("history-status").textContent = games.length ? "" : "No games found.";
-  if (games.length >= chesscomCount) {
-    const li = document.createElement("li");
-    li.className = "load-more";
-    li.textContent = "Load more";
-    li.addEventListener("click", () => {
-      chesscomCount += LICHESS_PAGE;
-      loadChesscom(chesscomUser);
-    });
-    $("history-list").appendChild(li);
-  }
-}
+function loadLichess(username) { return loadSource("lichess", username); }
+function loadChesscom(username) { return loadSource("chesscom", username); }
 
 const resultClass = (r) => (r === "win" ? "win" : r === "loss" ? "loss" : r === "draw" ? "draw" : "");
 const resultWord = (r) => ({ win: "Won", loss: "Lost", draw: "Drew" }[r] || "");
@@ -2220,6 +2223,12 @@ function renderHistory(games, mode, who) {
       `<div class="h-title"><span>${escapeHtml(title)}</span>` +
       (blunders ? `<span class="h-blunders">●${blunders}</span>` : "") +
       `</div><div class="h-sub">${escapeHtml(sub)}</div>`;
+    if (mode !== "normal") {
+      const label = document.createElement("small");
+      label.className = "source-badge " + mode;
+      label.textContent = sourceNames[mode] + (g.state ? " · Saved" : "");
+      li.append(label);
+    }
     if (mode === "normal") {
       li.innerHTML = historyCard(g);
       li.classList.toggle("selected", g.pgn === currentPgn);
@@ -2240,7 +2249,9 @@ function renderHistory(games, mode, who) {
           li.click();
         }
       });
-      li.addEventListener("click", () => openGame(g.pgn, side));
+      li.addEventListener("click", () => {
+        openGame(g.pgn, side, mode === "normal" ? g.source : mode, true);
+      });
     }
     ol.appendChild(li);
   }
@@ -2381,6 +2392,8 @@ function renderInsights(d) {
 // Just the tab chrome (active button + which form/list is shown), no data fetch.
 function activateTab(mode) {
   historyMode = mode;
+  sourceGeneration++;
+  $("library-sync").hidden = mode !== "normal";
   $("game-search").hidden = mode !== "normal";
   showInsights(false);
   clearChesscomHint(); // leaving/returning to a tab resets the rapid-refresh detector
@@ -2773,6 +2786,7 @@ function setMode(mode) {
   activateTab(mode);
   if (mode === "normal") {
     loadHistory();
+    refreshLibrary();
   } else if (mode === "lichess") {
     lichessCount = LICHESS_PAGE; // fresh search starts at the first page
     loadLichess($("lichess-user").value.trim());
@@ -2912,6 +2926,7 @@ function closeHistoryDrawer() {
 
 function toggleHistory() {
   document.body.classList.toggle("history-hidden");
+  if (!document.body.classList.contains("history-hidden") && historyMode === "normal") refreshLibrary();
 }
 
 // Keep the drawer state sane when the window crosses the 1400px breakpoint. Without this, the
@@ -4909,6 +4924,12 @@ function init() {
   $("first-move").onclick = () => gotoNode(0);
   $("last-move").onclick = () => gotoNode(timeline.length - 1);
   $("board-flip").onclick = flipBoard;
+  $("library-sync").onclick = () => refreshLibrary(true);
+  $("recheck").onclick = () => { if (currentPgn) openGame(currentPgn, player, "pgn", false); };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && appMode) refreshLibrary();
+  });
+  setInterval(() => { if (appMode && !document.hidden) refreshLibrary(); }, 120000);
   $("check-coach").onclick = () => {
     $("connection-state").textContent = "Checking…";
     checkSetup();
@@ -5026,7 +5047,8 @@ function init() {
       return;
     }
     noteChesscomRefresh();
-    syncChesscom(false);
+    $("chesscom-user").value = chesscomUsername;
+    loadSource("chesscom", chesscomUsername, true);
   });
   // Hint shortcut: jump straight to the Paste PGN tab.
   $("chesscom-hint-paste").addEventListener("click", () => setMode("paste"));
@@ -5035,6 +5057,7 @@ function init() {
     const u = ($("lichess-user").value.trim() || lichessUser || "").trim();
     if (!u) return;
     await saveUsername(u);
+    await refreshLibrary(true);
     reflectSetAsMe((u || "").toLowerCase());
     loadHistory(undefined, { resetPaging: true }); // "My games" now resolves to this account
   });

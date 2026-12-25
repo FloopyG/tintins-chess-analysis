@@ -284,6 +284,10 @@ cross-game coaching profile, see below), and the puzzle-trainer pair `mcp__chess
 
 ### AI coach and game report
 
+[Move explanations, Brilliant moves and the unified library](docs/move-coach.md)
+work with local Stockfish analysis. New imports appear in My games before the
+engine finishes. Open a saved review to see the explanation for each move.
+
 The **Report** panel compares both sides. Select a classification count to jump to the next
 matching move, or use the timeline and **Moves** to inspect the engine's line. **Games** lists
 your reviews by play time and supports searching by opponent, opening, date and speed.

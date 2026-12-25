@@ -2,7 +2,8 @@
 
 Open a completed game. The panel shows the engine's UCI name and the depth used for
 that review. In **Settings → Engine & AI**, choose 14, 16, 18 or 20 for subsequent
-reviews. Higher depths can be considerably slower. Reopen a game to apply changes.
+reviews. Higher depths can be considerably slower. Choose **Reanalyze at current settings**
+in the report to apply a new depth to a saved game.
 The live **Best lines** switch deepens the current position separately. Its three
 candidate lines do not change the stored score. Positive evaluation numbers favor
 White. The bar's physical orientation follows the board.

@@ -254,6 +254,7 @@
         </div>
         <section class="focus-card">
           <div id="status" class="status" aria-live="polite"></div>
+          <div id="explanation" aria-live="polite"></div>
           <div id="comment" class="comment"></div>
           <div id="verdict" class="verdict"></div>
           <button id="reset" title="Return to the position before the move" hidden>Return to position</button>
@@ -268,6 +269,7 @@
             <div id="scoreboard" class="scoreboard" hidden></div>
             <div id="game-meta" class="muted">Select a game to begin.</div>
             <button id="flip-review" type="button" hidden>Review other side</button>
+            <button type="button" id="recheck" hidden>Reanalyze at current settings</button>
           </section>
           <section id="view-moves" class="review-view" hidden>
             <section id="movelist-panel" class="movelist-panel">
@@ -303,7 +305,9 @@
 
       <aside class="history-col" id="history-col">
         <div class="hist-head">
-          <h2>Games <span id="history-count"></span></h2><button id="insights-toggle" aria-pressed="false">Insights</button>
+          <h2>Games <span id="history-count"></span></h2>
+          <button type="button" id="library-sync" title="Sync linked accounts">Sync</button>
+          <button id="insights-toggle" aria-pressed="false">Insights</button>
           <button id="history-collapse" class="hist-x" title="Hide panel" aria-label="Hide panel">×</button>
         </div>
         <div class="seg" role="tablist">
@@ -430,10 +434,10 @@
           <label class="set-field set-check">
             <span class="set-check-row">
               <input id="set-chesscom-sync" type="checkbox" />
-              <span class="set-label">Auto-sync new Chess.com games on launch</span>
+              <span class="set-label">Automatically sync Chess.com games</span>
             </span>
-            <span class="set-hint">On each launch, check your most recent Chess.com games and analyze any
-              not already reviewed. Off: fetch only when you press ⟳ Sync in the Games panel.</span>
+            <span class="set-hint">Save new games on launch, when browsing your games and every two
+              minutes while the board is visible. With this off, press Sync to import.</span>
           </label>
 
           <div id="chesscom-sync-max-field" class="set-field" hidden>
@@ -569,7 +573,8 @@
               <option value="14">14 · Quick</option><option value="16">16 · Standard</option>
               <option value="18">18 · Deep</option><option value="20">20 · Detailed</option>
             </select>
-            <span class="set-hint">Higher depths take longer. Reopen a game to apply changes. Saved games show their last completed review.</span>
+            <span class="set-hint">Higher depths take longer. Saved games retain their previous analysis.
+              Use Reanalyze in Report to apply a new depth.</span>
           </label>
           <div class="set-field">
             <label class="set-label" for="set-provider">AI coach</label>
