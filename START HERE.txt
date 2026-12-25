@@ -1,33 +1,39 @@
-Tintin's AI Chess Analysis — START HERE
-=======================================
+Tintin's AI Chess Analysis
+FloopyG community fork
 
-Analyze your chess games with Stockfish and get your mistakes explained in
-plain words. Pick the ONE option that matches what you want:
+1. Extract the full ZIP or clone the project.
 
+2. Open the project folder.
 
-🎯  I JUST WANT TO REVIEW MY GAMES  (no terminal needed)
---------------------------------------------------------
-  • macOS:    Get "Tintin's AI Chess Analysis.app" from the Releases page,
-              drag it into Applications, then right-click it → Open.
-              (Releases: https://github.com/Chess-analysis-mcp/tintins-chess-analysis/releases)
+   Windows
+   Double-click "Tintin's AI Chess Analysis.bat".
 
-  • Windows:  Double-click  "Tintin's AI Chess Analysis.bat"
-  • Linux:    Double-click  "Tintin's AI Chess Analysis.command"
+   macOS or Linux
+   Open a terminal in the project folder and run
+   chmod +x install.sh
+   bash "Tintin's AI Chess Analysis.command"
 
-  The first launch sets everything up (needs internet once), then opens a
-  chess board in your browser. Review a game from anywhere: paste or upload
-  a PGN (Chess.com, OTB, any site), or — if you play on Lichess or 
-  chess.com — just enter your username and it loads your recent games for you.
-  
-  To quit: just close the browser tab.
+3. Allow time for the first setup to download dependencies and Stockfish.
+   The board opens in your browser at http://127.0.0.1:8765/
 
+4. Enter your public Chess.com or Lichess username. Open Games and select
+   My games. Choose a move to see the local coaching note.
 
-🤖  I WANT IT INSIDE CLAUDE CODE  (the MCP server, for terminal users)
----------------------------------------------------------------------
-  • macOS / Linux:   ./install.sh
-  • Windows:         powershell -ExecutionPolicy Bypass -File .\install.ps1
+No chess account? With uv installed, run these commands from this folder
+instead of opening the launcher.
 
-  Then reload Claude Code, paste a PGN, and say "analyze this game."
+   uv sync --locked
+   uv run python scripts/download_stockfish.py
+   uv run python scripts/run_web.py docs/examples/opera-game.pgn white
 
+Try 10.Nxb5. Use Ctrl+C to stop the terminal server.
 
-Full details, options, and configuration are in README.md.
+AI chat is optional. Configure it under Settings > Engine & AI.
+Before switching from the original app, back up your data folder or set
+CHESS_DATA_DIR to an empty folder. See docs/guide.md for details.
+
+Project home
+https://github.com/FloopyG/tintins-chess-analysis
+
+Original project by Dmitri Demler
+https://github.com/Chess-analysis-mcp/tintins-chess-analysis

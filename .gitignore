@@ -49,6 +49,19 @@ chess_mcp_implementation_plan.md
 # Local game history + coaching profiles (CHESS_DATA_DIR; never commit personal game data)
 .chess-review/
 
+# Local settings and library files if CHESS_DATA_DIR points inside a checkout.
+.env
+.env.*
+!.env.example
+library.sqlite3*
+settings.json
+identities.json
+history/games.jsonl
+analysis-cache/
+profiles/*.json
+puzzles/state.json
+update-check*.json
+
 # Update sentinel written by the in-app "Update now" button; consumed by the launcher on next start.
 .update-requested
 # Transient backup dirs created by scripts/apply_update.py during an atomic copy (removed on success).

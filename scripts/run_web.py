@@ -6,11 +6,10 @@ Two modes:
     ReviewSession, open the browser, then serve. The primary manual-test entry point.
   - `scripts/run_web.py --serve` (or no args) — just serve the board with an empty session and
     open the browser. This is the "app mode" launch used by the double-click launchers (which set
-    CHESS_APP_MODE=1): the frontend then auto-loads the user's most recent Lichess game.
+    CHESS_APP_MODE=1): the frontend can then sync linked accounts and open the latest game.
 
 Usage:
-    STOCKFISH_PATH=/usr/local/bin/stockfish \
-      /opt/miniconda3/envs/chess-review/bin/python scripts/run_web.py example_pgns/game1.pgn white [elo]
+    uv run python scripts/run_web.py docs/examples/opera-game.pgn white
 
 The optional 3rd arg is the player's Elo (overrides the PGN); omit it to read Elo from the PGN
 headers (or fall back to default sensitivity).
@@ -66,7 +65,7 @@ def main() -> int:
     else:
         # App-mode launch: no PGN up front. The frontend auto-loads the most recent Lichess game
         # (it reads /api/app-config; the launcher sets CHESS_APP_MODE=1).
-        print("Starting Chess Review (app mode) — your most recent Lichess game opens in the browser.", flush=True)
+        print("Starting the review board. Open Games to choose a game or import a PGN.", flush=True)
 
     if board_port_in_use(config.WEB_HOST, config.WEB_PORT):
         print(f"Port {config.WEB_PORT} is already in use on this computer (another board still "

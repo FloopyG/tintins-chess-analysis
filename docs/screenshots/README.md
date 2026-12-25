@@ -1,17 +1,13 @@
-# Screenshots — TODO
+# Review screenshots
 
-Capture from the web board (`python scripts/run_web.py <pgn> <color>` → http://127.0.0.1:8765).
+[Desktop review](review.png) and [phone layout](phone.png) show the same position in the [Opera Game](../examples/opera-game.pgn) after White plays 10.Nxb5. Both use a local review by Stockfish 19 at depth 16.
 
-**Used in `README.md`:**
+To refresh them, choose a [separate data folder](../guide.md#engine-and-data-settings) without linked accounts. From the project root, run the following command.
 
-- [ ] **hero.png** — full board UI: a mistake selected with the grey played-move arrow + green
-      best-move arrows + red refutation arrow, the eval bar, the win graph underneath, and the
-      right sidebar (mistake list + an answered "Ask why?" chat).
+```sh
+uv run python scripts/run_web.py docs/examples/opera-game.pgn white
+```
 
-**Optional** — the README links below are currently commented out; uncomment a link if you add its
-image:
+Select 10.Nxb5 in the strip, leave Report open, let the animation settle, and capture the browser content at 1380 × 1016 and 510 × 1060. Verify the entire board is visible. Check the images for personal account names, pairing links and unrelated browser content before committing.
 
-- [ ] **mistakes-and-comment.png** — the "Mistakes" sidebar list + the green comment box.
-- [ ] **best-move-arrows.png** — "Show best move" on: a bold best arrow + a thinner alternative.
-- [ ] **win-graph.png** — the graph strip: two-tone fill, mistake dots, current-move marker.
-- [ ] **chat.png** — the chat panel with a "why?" question and Claude's grounded answer.
+The other images in this directory belong to the original project’s website and show an earlier interface.

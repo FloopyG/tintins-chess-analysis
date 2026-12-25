@@ -4,7 +4,7 @@
 #
 #   ./scripts/build_app.sh
 #
-# Produces  dist/Tintin's AI Chess Analysis.app  — drag it to /Applications and double-click.
+# Produces Tintin's AI Chess Analysis.app in the project root.
 #
 # This is "Option A": a thin wrapper bundle. The .app embeds a read-only copy of the project
 # under Contents/Resources/repo and ships a launcher that, on first run, installs uv + Stockfish
