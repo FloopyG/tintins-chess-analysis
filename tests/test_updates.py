@@ -93,6 +93,19 @@ def test_check_reports_update(monkeypatch):
     assert out["release_url"] == "https://example/r"
 
 
+def test_release_cache_is_scoped_to_the_repository(monkeypatch, tmp_path):
+    (tmp_path / "update-check.json").write_text('{"tag": "v99.0.0"}', encoding="utf-8")
+    monkeypatch.setattr(config, "UPDATE_REPO", "old-owner/app")
+    updates._save_disk_cache({"tag": "v3.0.0"})
+    assert updates._load_disk_cache()["tag"] == "v3.0.0"
+    monkeypatch.setattr(config, "UPDATE_REPO", "other-owner/app")
+    assert updates._load_disk_cache() is None
+    monkeypatch.setattr(updates, "_fetch_latest_release", lambda: None)
+    result = updates.check_for_update()
+    assert not result["update_available"]
+    assert result["release_url"] == "https://github.com/other-owner/app/releases/latest"
+
+
 def test_check_no_update_when_current_is_latest(monkeypatch):
     monkeypatch.setattr(config, "APP_VERSION", "0.2.0")
     monkeypatch.setattr(updates, "_fetch_latest_release",

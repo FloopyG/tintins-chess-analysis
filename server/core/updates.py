@@ -76,7 +76,10 @@ def can_self_update(channel: str | None = None) -> bool:
 # --- the GitHub release lookup (throttled, best-effort) -----------------------------------------
 
 def _disk_cache_path() -> str:
-    return os.path.join(config.DATA_DIR, "update-check.json")
+    # Forks can share the same data folder. Never advertise a release cached
+    # by a different distribution, including an old unscoped update-check.json.
+    repo = re.sub(r"[^a-z0-9._-]", "+", config.UPDATE_REPO.lower())
+    return os.path.join(config.DATA_DIR, f"update-check-{repo}.json")
 
 
 def _load_disk_cache() -> dict | None:
